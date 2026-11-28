@@ -110,10 +110,17 @@ typedef struct {
     bool force;
 } req_t;
 
+// bool 型 Kconfig 选 n 时 sdkconfig.h 里不定义这个宏
+#ifdef CONFIG_BBL_AUDIO_PA_ACTIVE_HIGH
+#define PA_ON_LEVEL 1
+#else
+#define PA_ON_LEVEL 0
+#endif
+
 static void pa_enable(bool on)
 {
 #if CONFIG_BBL_AUDIO_PA_GPIO >= 0
-    gpio_set_level(CONFIG_BBL_AUDIO_PA_GPIO, on == CONFIG_BBL_AUDIO_PA_ACTIVE_HIGH);
+    gpio_set_level(CONFIG_BBL_AUDIO_PA_GPIO, on ? PA_ON_LEVEL : !PA_ON_LEVEL);
 #endif
 }
 

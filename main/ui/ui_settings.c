@@ -272,7 +272,7 @@ static void build_sound(lv_obj_t *sec)
     s_vol_val = label(r, FONT_S, C_TEXT, "");
     lv_obj_align(s_vol_val, LV_ALIGN_RIGHT_MID, 0, 0);
     char buf[8];
-    snprintf(buf, sizeof(buf), "%d%%", lv_slider_get_value(s_vol));
+    snprintf(buf, sizeof(buf), "%d%%", (int)lv_slider_get_value(s_vol));
     set_text(s_vol_val, buf);
 
     static const char *titles[3] = {"打印开始", "打印完成", "打印失败"};
