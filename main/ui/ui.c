@@ -474,9 +474,36 @@ static void fmt_note(char *buf, size_t n, const printer_snapshot_t *s, lv_color_
 static void show_detail(int idx);
 static void update_detail(const printer_snapshot_t *s);
 
+static int s_rows, s_row;        // 首页卡片行数、当前显示第几行
+static int64_t s_gesture_ms;     // 最近一次滑动手势：松手时不要当成点卡片
+static lv_obj_t *s_dots[PRINTER_UI_MAX / 2 + 1];   // 右边缘的行指示点
+
+static void update_dots(void)
+{
+    for (int i = 0; i < s_rows && s_dots[i]; i++) set_bg_color(s_dots[i], i == s_row ? C_GREEN : C_CARD2);
+}
+
+#define ROW_PITCH (524 + 12)
+#define LIST_Y 56
+
 static void card_clicked(lv_event_t *e)
 {
+    if (now_ms() - s_gesture_ms < 400) return;
     show_detail((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void overview_gesture(lv_event_t *e)
+{
+    lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
+    int row = s_row;
+    if (dir == LV_DIR_TOP && s_row + 1 < s_rows) row = s_row + 1;        // 手指往上滑：看下一行
+    else if (dir == LV_DIR_BOTTOM && s_row > 0) row = s_row - 1;
+    if (dir == LV_DIR_TOP || dir == LV_DIR_BOTTOM) s_gesture_ms = now_ms();
+    if (row == s_row) return;
+    s_row = row;
+    update_dots();
+    lv_indev_wait_release(lv_indev_active());
+    ui_vslide_scroll(s_list, row * ROW_PITCH, LIST_Y, 600 - LIST_Y);
 }
 
 #define CARD_H 524
@@ -640,20 +667,26 @@ static void build_overview(void)
     // 卡片区：一行两张，多了就上下滚动（每次滑动停在整行上）
     s_list = lv_obj_create(s_overview);
     lv_obj_remove_style_all(s_list);
-    lv_obj_set_pos(s_list, 0, 56);
-    lv_obj_set_size(s_list, 1024, 600 - 56);
+    lv_obj_set_pos(s_list, 0, LIST_Y);
+    lv_obj_set_size(s_list, 1024, 600 - LIST_Y);
     lv_obj_set_style_pad_top(s_list, 8, 0);
     lv_obj_set_style_pad_bottom(s_list, 12, 0);
-    lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
-    lv_obj_set_scroll_snap_y(s_list, LV_SCROLL_SNAP_START);
-    lv_obj_add_flag(s_list, LV_OBJ_FLAG_SCROLL_ONE);
-    lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_ACTIVE);
+    // 不用 LVGL 的拖动滚动：拖动时每帧都要重画整块卡片区（实测很卡）。
+    // 改成上下滑一下翻一整行，翻页动画由硬件直接搬帧缓冲（ui_vslide_scroll）。
+    lv_obj_remove_flag(s_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
     int n = printers_total();
     if (n > PRINTER_UI_MAX) n = PRINTER_UI_MAX;
-    if (n <= 2) lv_obj_remove_flag(s_list, LV_OBJ_FLAG_SCROLLABLE);
+    s_rows = (n + 1) / 2;
+    lv_obj_add_event_cb(s_overview, overview_gesture, LV_EVENT_GESTURE, NULL);
+    // 多于一行时在右边缘画几个小点，提示可以上下滑
+    for (int r = 0; r < s_rows && s_rows > 1; r++) {
+        s_dots[r] = mk_box(s_overview, 1015, LIST_Y + (600 - LIST_Y) / 2 - s_rows * 9 + r * 18, 6, 12, C_CARD2, 3);
+    }
+    update_dots();
     for (int i = 0; i < n; i++) {
         int x = n == 1 ? (1024 - 494) / 2 : 12 + (i % 2) * 506;
-        build_card(&s_cards[i], s_list, i, x, (i / 2) * (CARD_H + 12));
+        build_card(&s_cards[i], s_list, i, x, (i / 2) * ROW_PITCH);
     }
 }
 

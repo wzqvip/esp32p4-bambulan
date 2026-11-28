@@ -13,3 +13,8 @@ int ui_plat_slide(const void *old_img, const void *new_img, int dir, uint32_t ms
     ESP_LOGI("slide", "snapshot prep %u ms", (unsigned)ui_slide_prep_ms());
     return board_slide(old_img, new_img, dir, ms);
 }
+
+int ui_plat_vslide(const void *old_img, const void *new_img, int dir, int y0, int h, int dist, uint32_t ms)
+{
+    return board_vslide(old_img, new_img, dir, y0, h, dist, ms);
+}

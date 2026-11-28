@@ -40,6 +40,8 @@ void ui_header_band(lv_obj_t *scr);
 void ui_stats_init(lv_display_t *disp);
 /** 切页：设置里开了动画就滑过去（快照 + 移动两张整屏图），否则直接切换。forward=新页从右边进来 */
 void ui_slide_to(lv_obj_t *target, bool forward);
+/** 首页翻一行：把 list 滚到 y（不带 LVGL 动画），中间过程由硬件竖直滑动。list 在屏幕 [y0, y0+h) 段。 */
+void ui_vslide_scroll(lv_obj_t *list, int32_t y, int y0, int h);
 bool ui_slide_busy(void);
 uint32_t ui_slide_prep_ms(void);
 int ui_slide_hw_frames(void);
@@ -51,3 +53,4 @@ void *ui_plat_alloc(size_t size);
 bool ui_plat_capture_screen(void *dst, size_t size);
 /** 硬件切页滑动（板子上用 PPA 直接写帧缓冲）。返回画的帧数；不支持/失败返回 -1，界面会退回 LVGL 动画。 */
 int ui_plat_slide(const void *old_img, const void *new_img, int dir, uint32_t ms);
+int ui_plat_vslide(const void *old_img, const void *new_img, int dir, int y0, int h, int dist, uint32_t ms);

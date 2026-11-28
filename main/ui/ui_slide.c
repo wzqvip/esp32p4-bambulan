@@ -129,3 +129,29 @@ void ui_slide_to(lv_obj_t *target, bool forward)
     lv_anim_set_completed_cb(&a, anim_done);
     lv_anim_start(&a);
 }
+
+// 首页翻一行：旧画面直接从帧缓冲复制，新画面是把 list 滚到位后整屏快照；
+// 中间过程由硬件竖直滑动（不经过 LVGL）。不支持硬件时用 LVGL 自带的滚动动画。
+void ui_vslide_scroll(lv_obj_t *list, int32_t y, int y0, int h)
+{
+    int32_t cur = lv_obj_get_scroll_y(list);
+    if (y == cur || s_busy) return;
+    uint32_t ms = ui_page_anim_ms();
+    if (ms == 0) {
+        lv_obj_scroll_to_y(list, y, LV_ANIM_OFF);
+        return;
+    }
+    lv_obj_t *scr = lv_obj_get_screen(list);
+    if (!init_bufs() || !ui_plat_capture_screen(s_buf_old.data, s_buf_old.data_size)) {
+        lv_obj_scroll_to_y(list, y, LV_ANIM_ON);
+        return;
+    }
+    lv_obj_scroll_to_y(list, y, LV_ANIM_OFF);
+    lv_obj_update_layout(scr);
+    if (lv_snapshot_take_to_draw_buf(scr, LV_COLOR_FORMAT_RGB565, &s_buf_new) != LV_RESULT_OK) return;
+    int dist = y > cur ? y - cur : cur - y;
+    s_busy = true;
+    ui_plat_vslide(s_buf_old.data, s_buf_new.data, y > cur ? 1 : -1, y0, h, dist, ms);
+    s_busy = false;
+    // 硬件滑完时帧缓冲里已经是新画面；LVGL 接着会按滚动后的位置重画一遍，内容一样
+}

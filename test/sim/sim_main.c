@@ -79,6 +79,7 @@ void sys_restart(void) { printf("restart\n"); }
 void *ui_plat_alloc(size_t n) { return malloc(n); }
 bool ui_plat_capture_screen(void *d, size_t n) { return false; }
 int ui_plat_slide(const void *a, const void *b, int dir, uint32_t ms) { return -1; }
+int ui_plat_vslide(const void *a, const void *b, int dir, int y0, int h, int d, uint32_t ms) { return -1; }
 void sys_info(char *b, size_t n)
 {
     snprintf(b, n, "固件版本：sim\n编译时间：-\nESP-IDF：-\n运行时间：0天 00:01:23\n可用内存：内部 312 KB，PSRAM 28123 KB");
@@ -185,6 +186,19 @@ static void tap(int x, int y)
 {
     tx = x, ty = y, tpressed = 1;
     run(100);
+    tpressed = 0;
+    run(100);
+}
+
+// 从 (x, y0) 拖到 (x, y1)，约 150ms
+static void swipe(int x, int y0, int y1)
+{
+    tx = x, ty = y0, tpressed = 1;
+    run(30);
+    for (int i = 1; i <= 10; i++) {
+        ty = y0 + (y1 - y0) * i / 10;
+        run(15);
+    }
     tpressed = 0;
     run(100);
 }
@@ -377,22 +391,18 @@ int main(void)
         settings_save(&st);
         tap(70, 32);   // 返回概览
         run(600);
-        lv_obj_t *scr = lv_screen_active(), *list = NULL;
-        for (uint32_t i = 0; i < lv_obj_get_child_count(scr); i++) {
-            lv_obj_t *c = lv_obj_get_child(scr, i);
-            if (lv_obj_get_width(c) == 1024 && lv_obj_has_flag(c, LV_OBJ_FLAG_SCROLLABLE)) list = c;
-        }
-        if (list) {
-            lv_obj_scroll_to_y(list, 536, LV_ANIM_OFF);
-            run(600);
-            shot("overview_scrolled");
-            idle_check("overview_scrolled");
-            tap(260, 300);   // 演示机器 1
-            run(600);
-            shot("detail_demo");
-        } else {
-            printf("no scroll list!\n");
-        }
+        swipe(500, 450, 150);   // 手指往上滑：翻到第二行（演示机器）
+        run(600);
+        shot("overview_scrolled");
+        idle_check("overview_scrolled");
+        tap(260, 300);   // 演示机器 1
+        run(600);
+        shot("detail_demo");
+        tap(70, 32);
+        run(600);
+        swipe(500, 150, 450);   // 往下滑回第一行
+        run(600);
+        shot("overview_back");
     }
     return 0;
 }

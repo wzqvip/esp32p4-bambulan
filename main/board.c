@@ -309,11 +309,11 @@ static float ease_out_cubic(float t)
     return 1.0f - u * u * u;
 }
 
-// 一块拷贝：src 的 [sx, sx+w) 列、[y, y+h) 行 → 帧缓冲的 dx 列。
+// 一块拷贝：src 的 (sx, sy) 起 w×h 的块 → 帧缓冲的 (dx, dy)。
 // 优先用 DMA2D 二维拷贝（纯搬运）；不行再用 PPA SRM（实测整屏一帧约 28ms，只有 ~34fps）。
-static bool blit(void *fb, size_t fb_size, const void *src, int sx, int dx, int w, int y, int h)
+static bool blit(void *fb, size_t fb_size, const void *src, int sx, int sy, int dx, int dy, int w, int h)
 {
-    if (w <= 0) return true;
+    if (w <= 0 || h <= 0) return true;
     if (s_fbcpy) {
         esp_async_fbcpy_trans_desc_t t = {
             .src_buffer = src,
@@ -323,9 +323,9 @@ static bool blit(void *fb, size_t fb_size, const void *src, int sx, int dx, int 
             .dst_buffer_size_x = BOARD_LCD_H_RES,
             .dst_buffer_size_y = BOARD_LCD_V_RES,
             .src_offset_x = sx,
-            .src_offset_y = y,
+            .src_offset_y = sy,
             .dst_offset_x = dx,
-            .dst_offset_y = y,
+            .dst_offset_y = dy,
             .copy_size_x = w,
             .copy_size_y = h,
             .pixel_format_unique_id = {.color_type_id = COLOR_TYPE_ID(COLOR_SPACE_RGB, COLOR_PIXEL_RGB565)},
@@ -340,9 +340,9 @@ static bool blit(void *fb, size_t fb_size, const void *src, int sx, int dx, int 
     if (!s_slide_ppa) return false;
     ppa_srm_oper_config_t op = {
         .in = {.buffer = src, .pic_w = BOARD_LCD_H_RES, .pic_h = BOARD_LCD_V_RES, .block_w = w, .block_h = h,
-               .block_offset_x = sx, .block_offset_y = y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+               .block_offset_x = sx, .block_offset_y = sy, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
         .out = {.buffer = fb, .buffer_size = fb_size, .pic_w = BOARD_LCD_H_RES, .pic_h = BOARD_LCD_V_RES,
-                .block_offset_x = dx, .block_offset_y = y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+                .block_offset_x = dx, .block_offset_y = dy, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
         .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
         .scale_x = 1.0f,
         .scale_y = 1.0f,
@@ -399,11 +399,11 @@ int board_slide(const void *old_img, const void *new_img, int dir, uint32_t ms)
             int h = H - y < STRIP ? H - y : STRIP;
             bool ok;
             if (dir > 0) {   // 新页从右边进来
-                ok = blit(fb, fb_size, old_img, off, 0, W - off, y, h) &&
-                     blit(fb, fb_size, new_img, 0, W - off, off, y, h);
+                ok = blit(fb, fb_size, old_img, off, y, 0, y, W - off, h) &&
+                     blit(fb, fb_size, new_img, 0, y, W - off, y, off, h);
             } else {         // 新页从左边进来
-                ok = blit(fb, fb_size, new_img, W - off, 0, off, y, h) &&
-                     blit(fb, fb_size, old_img, 0, off, W - off, y, h);
+                ok = blit(fb, fb_size, new_img, W - off, y, 0, y, off, h) &&
+                     blit(fb, fb_size, old_img, 0, y, off, y, W - off, h);
             }
             if (!ok) {
                 set_vsync_cb(false);
@@ -423,5 +423,55 @@ int board_slide(const void *old_img, const void *new_img, int dir, uint32_t ms)
     ESP_LOGI(TAG, "slide[%s]: %d frames in %d ms (%.1f fps), copy avg %.1f max %.1f ms, vsync timeouts %d", s_fbcpy ? "DMA2D" : "PPA", frames,
              (int)(total / 1000), total > 0 ? frames * 1e6 / total : 0.0, copy_sum / 1000.0 / frames, copy_max / 1000.0,
              missed);
+    return frames;
+}
+
+// 竖直翻页：屏幕 [y0, y0+h) 这一段里的内容往上（dir>0）或往下（dir<0）移动 dist 行，
+// 其余部分（标题栏）不动。每帧只有两块整行宽的连续拷贝，DMA2D 一帧约 8ms，跟得上 vsync。
+int board_vslide(const void *old_img, const void *new_img, int dir, int y0, int h, int dist, uint32_t ms)
+{
+    const int W = BOARD_LCD_H_RES;
+    void *fb = NULL;
+    size_t fb_size = (size_t)W * BOARD_LCD_V_RES * 2;
+    if (!s_panel || !s_vsync || dist <= 0 || dist > h || y0 < 0 || y0 + h > BOARD_LCD_V_RES ||
+        esp_lcd_dpi_panel_get_frame_buffer(s_panel, 1, &fb) != ESP_OK || !fb)
+        return -1;
+    if (!s_fbcpy && !s_slide_ppa) return -1;
+    esp_cache_msync((void *)old_img, fb_size, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    esp_cache_msync((void *)new_img, fb_size, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    vTaskDelay(pdMS_TO_TICKS(6));
+
+    int64_t t0 = esp_timer_get_time(), dur = (int64_t)ms * 1000, copy_max = 0;
+    int frames = 0;
+    set_vsync_cb(true);
+    xSemaphoreTake(s_vsync, 0);
+    for (;;) {
+        xSemaphoreTake(s_vsync, pdMS_TO_TICKS(50));
+        int64_t c0 = esp_timer_get_time();
+        float t = c0 - t0 >= dur ? 1.0f : (float)(c0 - t0) / dur;
+        int off = (int)(dist * ease_out_cubic(t) + 0.5f);
+        if (off > dist) off = dist;
+        bool ok;
+        if (dir > 0) {   // 内容上移：上面是旧画面 [off, h)，下面接新画面 [h-dist, h-dist+off)
+            ok = blit(fb, fb_size, old_img, 0, y0 + off, 0, y0, W, h - off) &&
+                 blit(fb, fb_size, new_img, 0, y0 + h - dist, 0, y0 + h - off, W, off);
+        } else {         // 内容下移：上面是新画面 [dist-off, dist)，下面接旧画面 [0, h-off)
+            ok = blit(fb, fb_size, new_img, 0, y0 + dist - off, 0, y0, W, off) &&
+                 blit(fb, fb_size, old_img, 0, y0, 0, y0 + off, W, h - off);
+        }
+        if (!ok) {
+            set_vsync_cb(false);
+            return -1;
+        }
+        xSemaphoreTake(s_vsync, 0);
+        int64_t c = esp_timer_get_time() - c0;
+        if (c > copy_max) copy_max = c;
+        frames++;
+        if (t >= 1.0f) break;
+    }
+    set_vsync_cb(false);
+    int64_t total = esp_timer_get_time() - t0;
+    ESP_LOGI(TAG, "vslide: %d frames in %d ms (%.1f fps), copy max %.1f ms", frames, (int)(total / 1000),
+             total > 0 ? frames * 1e6 / total : 0.0, copy_max / 1000.0);
     return frames;
 }

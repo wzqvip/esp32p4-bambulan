@@ -18,3 +18,5 @@ bool board_copy_framebuffer(void *dst, size_t size);
  *  dir>0 新页从右边进来，<0 从左边进来。阻塞 ms 毫秒；返回画了多少帧，失败返回 -1。
  *  调用期间必须拿着 LVGL 锁（不能有 LVGL 刷屏同时进行）。 */
 int board_slide(const void *old_img, const void *new_img, int dir, uint32_t ms);
+/** 竖直翻页：屏幕 [y0, y0+h) 段内的内容移动 dist 行（dir>0 上移），用法同 board_slide。 */
+int board_vslide(const void *old_img, const void *new_img, int dir, int y0, int h, int dist, uint32_t ms);
