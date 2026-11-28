@@ -9,6 +9,7 @@
 
 #include "esp_timer.h"
 
+#include "audio.h"
 #include "camera.h"
 #include "cover.h"
 #include "net.h"
@@ -1165,7 +1166,16 @@ static void refresh_cb(lv_timer_t *t)
         if (gs == BBL_GS_RUNNING || gs == BBL_GS_PREPARE || gs == BBL_GS_PAUSE) printing = true;
         // 打印开始/暂停/完成/失败时亮屏（第一次收到状态不算）
         if (i < PRINTER_MAX && gs != last_gs[i]) {
-            if (last_gs[i] != BBL_GS_UNKNOWN && gs != BBL_GS_UNKNOWN) wake = true;
+            bbl_gcode_state_t prev = last_gs[i];
+            if (prev != BBL_GS_UNKNOWN && gs != BBL_GS_UNKNOWN) {
+                wake = true;
+                // 提示音：开始 / 完成 / 失败（第一次收到状态、断线重连不算）
+                bool was_active = prev == BBL_GS_RUNNING || prev == BBL_GS_PAUSE || prev == BBL_GS_PREPARE;
+                bool was_idle = prev == BBL_GS_IDLE || prev == BBL_GS_FINISH || prev == BBL_GS_FAILED;
+                if (was_idle && (gs == BBL_GS_PREPARE || gs == BBL_GS_RUNNING)) audio_event(AUDIO_EVT_START);
+                else if (was_active && gs == BBL_GS_FINISH) audio_event(AUDIO_EVT_FINISH);
+                else if (was_active && gs == BBL_GS_FAILED) audio_event(AUDIO_EVT_FAIL);
+            }
             last_gs[i] = gs;
         }
     }

@@ -6,6 +6,7 @@
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 
+#include "audio.h"
 #include "board.h"
 #include "camera.h"
 #include "cover.h"
@@ -60,6 +61,7 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
     settings_init();
+    audio_init();
 
     ESP_ERROR_CHECK(printers_init());
 

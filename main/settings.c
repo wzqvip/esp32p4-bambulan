@@ -75,6 +75,11 @@ static void defaults(settings_t *s)
     s->page_anim = CONFIG_BBL_PAGE_ANIM_MS > 0;
     s->camera_on = true;
     s->perf_overlay = true;
+    s->sound_on = true;
+    s->volume = 60;
+    s->snd_start = 2;    // 上行三音
+    s->snd_finish = 3;   // 完成旋律
+    s->snd_fail = 6;     // 下行提示
     snprintf(s->tz, sizeof(s->tz), "%s", CONFIG_BBL_TIMEZONE);
     snprintf(s->wifi_ssid, sizeof(s->wifi_ssid), "%s", CONFIG_BBL_WIFI_SSID);
     snprintf(s->wifi_pass, sizeof(s->wifi_pass), "%s", CONFIG_BBL_WIFI_PASSWORD);

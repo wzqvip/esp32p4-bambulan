@@ -358,7 +358,11 @@ int main(void)
         settings_t st = *settings_get();
         st.page_anim = true;
         settings_save(&st);
-        tap(70, 32);   // 设置 → 返回概览（滑动）
+        // 声音设置页
+    tap(120, 64 + 10 + 66 + 30);   // 导航第 2 项“声音”
+    run(300);
+    shot("settings_sound");
+    tap(70, 32);   // 设置 → 返回概览（滑动）
         run(600);
         lv_obj_t *ov = lv_screen_active();
         struct timespec a, b;

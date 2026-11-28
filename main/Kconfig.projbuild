@@ -66,6 +66,26 @@ menu "拓竹屏配置 (Bambu screen)"
         range 5 100
         default 100
 
+    menu "声音 (Audio)"
+        config BBL_AUDIO_BCLK_GPIO
+            int "I2S BCLK"
+            default 22
+        config BBL_AUDIO_WS_GPIO
+            int "I2S WS/LRCK"
+            default 21
+        config BBL_AUDIO_DOUT_GPIO
+            int "I2S DOUT"
+            default 23
+        config BBL_AUDIO_PA_GPIO
+            int "功放使能 GPIO（-1 表示没有）"
+            default 30
+        config BBL_AUDIO_PA_ACTIVE_HIGH
+            bool "功放使能高电平有效"
+            default n
+            help
+                ELECROW 例程 GPIO30 控制功放；按例程是低电平打开。
+    endmenu
+
     menu "调试 (Debug)"
         config BBL_PAGE_ANIM_MS
             int "切页动画时长 (ms，0 = 直接切换)"

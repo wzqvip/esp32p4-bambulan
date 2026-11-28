@@ -1,18 +1,19 @@
-// 设置页：显示（亮度、自动息屏、动画、实时画面）、时间（时区）、Wi-Fi、打印机、关于。
+// 设置页：显示（亮度、自动息屏、动画、实时画面）、声音、时间（时区）、Wi-Fi、打印机、关于。
 // 显示和时间改了立即生效并保存；Wi-Fi 和打印机改完点“保存并重启”才生效。
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
+#include "audio.h"
 #include "net.h"
 #include "printer.h"
 #include "settings.h"
 #include "ui_priv.h"
 
-#define NAV_N 5
-enum { SEC_DISPLAY, SEC_TIME, SEC_WIFI, SEC_PRINTER, SEC_ABOUT };
-static const char *s_nav_txt[NAV_N] = {LV_SYMBOL_IMAGE "  显示", LV_SYMBOL_REFRESH "  时间", LV_SYMBOL_WIFI "  Wi-Fi",
-                                       LV_SYMBOL_LIST "  打印机", LV_SYMBOL_HOME "  关于"};
+#define NAV_N 6
+enum { SEC_DISPLAY, SEC_SOUND, SEC_TIME, SEC_WIFI, SEC_PRINTER, SEC_ABOUT };
+static const char *s_nav_txt[NAV_N] = {LV_SYMBOL_IMAGE "  显示", LV_SYMBOL_VOLUME_MAX "  声音", LV_SYMBOL_REFRESH "  时间",
+                                       LV_SYMBOL_WIFI "  Wi-Fi", LV_SYMBOL_LIST "  打印机", LV_SYMBOL_HOME "  关于"};
 
 static const uint16_t s_sleep_vals[] = {0, 1, 2, 5, 10, 30};
 static const char *s_sleep_opts = "从不\n1 分钟\n2 分钟\n5 分钟\n10 分钟\n30 分钟";
@@ -220,6 +221,73 @@ static void build_display(lv_obj_t *sec)
 
     r = row(sec, "显示帧率和 CPU 占用", "右下角小字：FPS、1% low、每帧耗时、两个核的 CPU");
     s_stats_sw = mk_switch(r, st->perf_overlay, stats_changed);
+}
+
+// ---------- 声音 ----------
+static lv_obj_t *s_snd_sw, *s_vol, *s_vol_val, *s_snd_dd[3];
+
+static void snd_sw_changed(lv_event_t *e) { SAVE_NOW(s->sound_on = lv_obj_has_state(s_snd_sw, LV_STATE_CHECKED)); }
+
+static void vol_changed(lv_event_t *e)
+{
+    int v = lv_slider_get_value(s_vol);
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%d%%", v);
+    set_text(s_vol_val, buf);
+    if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
+        SAVE_NOW(s->volume = (uint8_t)v);
+        audio_play(SOUND_CHIME, true);   // 松手时用新音量响一下
+    }
+}
+
+static void snd_dd_changed(lv_event_t *e)
+{
+    int which = (int)(intptr_t)lv_event_get_user_data(e);
+    uint8_t v = (uint8_t)lv_dropdown_get_selected(s_snd_dd[which]);
+    SAVE_NOW(if (which == 0) s->snd_start = v; else if (which == 1) s->snd_finish = v; else s->snd_fail = v);
+    audio_play((sound_t)v, true);   // 选了就试听
+}
+
+static void snd_try(lv_event_t *e)
+{
+    int which = (int)(intptr_t)lv_event_get_user_data(e);
+    audio_play((sound_t)lv_dropdown_get_selected(s_snd_dd[which]), true);
+}
+
+static void build_sound(lv_obj_t *sec)
+{
+    const settings_t *st = settings_get();
+    section_title(sec, "声音");
+    lv_obj_t *r = row(sec, "提示音", "打印开始、完成、失败时播放");
+    s_snd_sw = mk_switch(r, st->sound_on, snd_sw_changed);
+
+    r = row(sec, "音量", NULL);
+    s_vol = lv_slider_create(r);
+    lv_obj_set_size(s_vol, 300, 12);
+    lv_slider_set_range(s_vol, 5, 100);
+    lv_slider_set_value(s_vol, st->volume < 5 ? 5 : st->volume, LV_ANIM_OFF);
+    lv_obj_align(s_vol, LV_ALIGN_RIGHT_MID, -80, 0);
+    lv_obj_add_event_cb(s_vol, vol_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_vol, vol_changed, LV_EVENT_RELEASED, NULL);
+    s_vol_val = label(r, FONT_S, C_TEXT, "");
+    lv_obj_align(s_vol_val, LV_ALIGN_RIGHT_MID, 0, 0);
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%d%%", lv_slider_get_value(s_vol));
+    set_text(s_vol_val, buf);
+
+    static const char *titles[3] = {"打印开始", "打印完成", "打印失败"};
+    uint8_t vals[3] = {st->snd_start, st->snd_finish, st->snd_fail};
+    for (int i = 0; i < 3; i++) {
+        r = row(sec, titles[i], NULL);
+        lv_obj_t *b = button(r, LV_SYMBOL_PLAY, C_CARD2, 64, 44, snd_try, (void *)(intptr_t)i);
+        lv_obj_align(b, LV_ALIGN_RIGHT_MID, 0, 0);
+        s_snd_dd[i] = mk_dropdown(r, SOUND_OPTIONS, vals[i] < SOUND_COUNT ? vals[i] : 0, 220, snd_dd_changed);
+        lv_obj_align(s_snd_dd[i], LV_ALIGN_RIGHT_MID, -76, 0);
+        lv_obj_remove_event_cb(s_snd_dd[i], snd_dd_changed);
+        lv_obj_add_event_cb(s_snd_dd[i], snd_dd_changed, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)i);
+    }
+    lv_obj_t *note = label(sec, FONT_S, C_MUTED, "提示音是本机合成的，选中后会试听一次。");
+    lv_obj_set_style_pad_top(note, 12, 0);
 }
 
 // ---------- 时间 ----------
@@ -639,6 +707,7 @@ void ui_settings_build(void)
         s_sec[i] = sec;
     }
     build_display(s_sec[SEC_DISPLAY]);
+    build_sound(s_sec[SEC_SOUND]);
     build_time(s_sec[SEC_TIME]);
     build_wifi(s_sec[SEC_WIFI]);
     build_printers(s_sec[SEC_PRINTER]);
