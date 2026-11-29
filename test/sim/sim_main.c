@@ -299,6 +299,10 @@ int main(void)
     b->vt.loaded = b->vt.present = true;
     strcpy(b->vt.type, "PETG");
     b->vt.color = 0x5A657B;
+    // 两条 HMS：AMS Lite 断料（一般）+ 涡流传感器（致命），详情里致命的排前面
+    b->hms_count = 2;
+    b->hms[0] = (bbl_hms_t){0x12002000, 0x00020001};
+    b->hms[1] = (bbl_hms_t){0x03001800, 0x00010002};
 
     settings_init();
     ui_init();
@@ -332,6 +336,13 @@ int main(void)
     strcpy(b->result_reason, "mqtt message verify failed");
     run(400);
     shot("detail_readonly");
+    tap(544 + 20 + 200, 64 + 20 + 400);   // 点 HMS 提示行，弹出全部说明
+    run(400);
+    shot("detail_hms");
+    mb = lv_obj_get_child(lv_layer_top(), -1);   // 弹窗的半透明底板，弹窗是它的子对象；点“知道了”关掉
+    if (mb) mb = lv_obj_get_child(mb, 0);
+    if (mb) lv_obj_send_event(lv_obj_get_child(lv_msgbox_get_footer(mb), 0), LV_EVENT_CLICKED, NULL);
+    run(300);
     tap(70, 32);
     run(600);
     shot("overview_auth_failed");

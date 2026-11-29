@@ -6,6 +6,7 @@
 
 #include "bambu_cmd.h"
 #include "bambu_parse.h"
+#include "hms.h"
 
 static char *read_file(const char *path, size_t *len)
 {
@@ -127,5 +128,24 @@ int main(void)
     assert(bbl_cmd_pause(buf, 10, 7) == -1);
 
     printf("all host tests passed\n");
+    // HMS：解析 attr/code 并查中文说明
+    bbl_status_init(&s);
+    assert(PARSE(&s, "{\"print\":{\"hms\":[{\"attr\":301998080,\"code\":131073},"
+                     "{\"attr\":50337792,\"code\":65538}]}}"));
+    assert(s.hms_count == 2);
+    assert(s.hms[0].attr == 0x12002000 && s.hms[0].code == 0x00020001);
+    assert(!PARSE(&s, "{\"print\":{\"hms\":[{\"attr\":301998080,\"code\":131073},"
+                      "{\"attr\":50337792,\"code\":65538}]}}"));   // 没变化
+    const char *t = bbl_hms_text(s.hms[0].attr, s.hms[0].code);
+    assert(t && strstr(t, "AMS Lite A"));
+    assert(bbl_hms_level(s.hms[1].code) == BBL_HMS_FATAL);
+    assert(!bbl_hms_text(0x12345678, 0x9ABCDEF0));
+    char code[24];
+    bbl_hms_code_str(code, sizeof(code), s.hms[0].attr, s.hms[0].code);
+    assert(!strcmp(code, "1200_2000_0002_0001"));
+    assert(PARSE(&s, "{\"print\":{\"hms\":[]}}"));
+    assert(s.hms_count == 0);
+    printf("hms ok: %s\n", t);
+
     return 0;
 }

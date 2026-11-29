@@ -9,6 +9,10 @@
 |---|---|---|
 | ![](docs/screenshots/detail_running.png) | ![](docs/screenshots/detail_confirm_stop.png) | ![](docs/screenshots/detail_readonly.png) |
 
+| HMS 提示（点提示行看全部） |
+|---|
+| ![](docs/screenshots/detail_hms.png) |
+
 | 设置：显示 | 设置：打印机 | 屏幕键盘 |
 |---|---|---|
 | ![](docs/screenshots/settings_display.png) | ![](docs/screenshots/settings_printer.png) | ![](docs/screenshots/settings_edit.png) |
@@ -22,6 +26,9 @@
 - 摄像头：直连打印机 6000 端口取 JPEG 流，用 P4 的硬件 JPEG 解码 + PPA 缩放显示；没画面时显示大号进度和原因（固件 01.05 及以上需开开发者模式）
 - 点卡片进详情页：暂停 / 继续、停止（二次确认）、四档调速、喷嘴和热床目标温度（±5 °C、关闭）、冷却风扇、灯光
 - 显示打印机的命令回执；命令被拒时直接提示原因
+- HMS 提示和 print_error 报错解码成中文：首页卡片显示条数和最严重的一条，详情页显示等级、码和说明，
+  点提示行弹窗列出全部。码表 `main/bambu/hms_table.c` 由 `tools/gen_hms_table.py` 从 ha-bambulab（MIT）
+  打包的拓竹官方文本生成（只取 A1 适用条目，约 6300 条 HMS + 1700 条报错码，约 600 KB）；查不到时显示原码
 - 自动识别打印机是否开启了开发者模式（`print.fun` / `flag3`），未开启时标记“只读”
 - 断线自动重连，每 5 分钟、或 90 秒没收到消息时请求一次全量状态
 - SNTP 对时（阿里云 NTP），显示时钟和预计完成时间

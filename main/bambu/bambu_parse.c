@@ -276,8 +276,20 @@ static bool parse_print(bbl_status_t *s, const cJSON *p)
     const cJSON *hms = cJSON_GetObjectItemCaseSensitive(p, "hms");
     if (cJSON_IsArray(hms)) {
         int n = cJSON_GetArraySize(hms);
-        if (n != s->hms_count) {
+        bbl_hms_t list[BBL_HMS_MAX] = {0};
+        int k = 0;
+        const cJSON *h;
+        cJSON_ArrayForEach(h, hms) {
+            double a, c;
+            if (k >= BBL_HMS_MAX) break;
+            if (!get_number(h, "attr", &a) || !get_number(h, "code", &c)) continue;
+            list[k].attr = (uint32_t)a;
+            list[k].code = (uint32_t)c;
+            k++;
+        }
+        if (n != s->hms_count || memcmp(list, s->hms, sizeof(list)) != 0) {
             s->hms_count = n;
+            memcpy(s->hms, list, sizeof(list));
             ch = true;
         }
     }

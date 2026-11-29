@@ -12,6 +12,7 @@
 #include "audio.h"
 #include "camera.h"
 #include "cover.h"
+#include "hms.h"
 #include "net.h"
 #include "printer.h"
 
@@ -103,6 +104,20 @@ static void set_ind_color(lv_obj_t *o, lv_color_t c)
 }
 
 // 文字变了才改并重新对齐（对齐本身也会触发重画）
+// LONG_DOT 的标签放不下时 LVGL 会把文字末尾改成“...”，lv_label_get_text 拿回来的已不是原文，
+// 不能用 set_text 比较（会每次都重设、一直重画）。原文另存一份在 user_data 里比较。
+static void set_text_dot(lv_obj_t *l, const char *txt)
+{
+    char *old = lv_obj_get_user_data(l);
+    if (old && strcmp(old, txt) == 0) return;
+    size_t n = strlen(txt) + 1;
+    char *cp = lv_malloc(n);
+    if (cp) memcpy(cp, txt, n);
+    lv_free(old);
+    lv_obj_set_user_data(l, cp);
+    lv_label_set_text(l, txt);
+}
+
 static bool set_text_changed(lv_obj_t *l, const char *txt)
 {
     if (strcmp(lv_label_get_text(l), txt) == 0) return false;
@@ -429,8 +444,32 @@ static void fmt_temp(char *buf, size_t n, bool has, float cur, float target)
     else snprintf(buf, n, "%.0f°C", cur);
 }
 
-// 卡片/详情底部的提示行
-static void fmt_note(char *buf, size_t n, const printer_snapshot_t *s, lv_color_t *color)
+// HMS 按等级排序（致命在前），去掉“首层检查中”这类进度提示；返回条数
+static int hms_sorted(const bbl_status_t *st, bbl_hms_t *out)
+{
+    int k = 0;
+    for (int i = 0; i < st->hms_count && i < BBL_HMS_MAX; i++) {
+        if (bbl_hms_is_status(st->hms[i].attr, st->hms[i].code)) continue;
+        int j = k++;
+        while (j > 0 && bbl_hms_level(out[j - 1].code) > bbl_hms_level(st->hms[i].code)) {
+            out[j] = out[j - 1];
+            j--;
+        }
+        out[j] = st->hms[i];
+    }
+    return k;
+}
+
+static lv_color_t hms_color(uint32_t code)
+{
+    int lv = bbl_hms_level(code);
+    if (lv == BBL_HMS_FATAL || lv == BBL_HMS_SERIOUS) return C_RED;
+    if (lv == BBL_HMS_INFO) return C_TEAL;
+    return C_WARN;
+}
+
+// 卡片/详情底部的提示行；detail 为 true 时写得详细些（带码和等级，可多行）
+static void fmt_note(char *buf, size_t n, const printer_snapshot_t *s, lv_color_t *color, bool detail)
 {
     *color = C_MUTED;
     buf[0] = '\0';
@@ -458,12 +497,33 @@ static void fmt_note(char *buf, size_t n, const printer_snapshot_t *s, lv_color_
     default:
         break;
     }
+    bbl_hms_t hms[BBL_HMS_MAX];
+    int nh = hms_sorted(&s->st, hms);
+    int total = nh + (s->st.hms_count > BBL_HMS_MAX ? s->st.hms_count - BBL_HMS_MAX : 0);
     if (s->st.print_error) {
-        snprintf(buf, n, "打印机报错 0x%08lX", (unsigned long)s->st.print_error);
+        uint32_t e = s->st.print_error;
+        const char *txt = bbl_error_text(e);
+        if (detail)
+            snprintf(buf, n, "报错 %04X_%04X%s\n%s", (unsigned)(e >> 16), (unsigned)(e & 0xFFFF),
+                     nh ? " · 另有 HMS" : "", txt ? txt : "未收录的错误码，请看打印机屏幕");
+        else if (txt) snprintf(buf, n, "报错：%s", txt);
+        else snprintf(buf, n, "打印机报错 %04X_%04X", (unsigned)(e >> 16), (unsigned)(e & 0xFFFF));
         *color = C_RED;
-    } else if (s->st.hms_count > 0) {
-        snprintf(buf, n, "有 %d 条 HMS 提示，请看打印机屏幕", s->st.hms_count);
-        *color = C_WARN;
+    } else if (nh > 0) {
+        const char *txt = bbl_hms_text(hms[0].attr, hms[0].code);
+        char code[24];
+        bbl_hms_code_str(code, sizeof(code), hms[0].attr, hms[0].code);
+        if (detail) {
+            char more[32] = "";
+            if (total > 1) snprintf(more, sizeof(more), " · 共 %d 条", total);
+            snprintf(buf, n, "%s · HMS %s%s\n%s", bbl_hms_level_name(bbl_hms_level(hms[0].code)), code, more,
+                     txt ? txt : "未收录的 HMS 码，请看打印机屏幕");
+        } else {
+            char cnt[32] = "";
+            if (total > 1) snprintf(cnt, sizeof(cnt), "（%d 条）", total);
+            snprintf(buf, n, "HMS%s：%s", cnt, txt ? txt : code);
+        }
+        *color = hms_color(hms[0].code);
     } else if (s->st.signature_required) {
         snprintf(buf, n, "只读：未开开发者模式，控制命令会被拒绝");
         *color = C_WARN;
@@ -561,7 +621,7 @@ static void build_card(card_t *c, lv_obj_t *parent, int idx, int x, int y0)
 
 static void update_card(card_t *c, int idx, const printer_snapshot_t *s)
 {
-    char buf[128], t[48];
+    char buf[400], t[48];
     const bbl_status_t *st = &s->st;
     bool has = s->link == PRINTER_LINK_ONLINE && st->valid;
     bool active = has && bbl_state_is_active(st->gcode_state);
@@ -594,11 +654,11 @@ static void update_card(card_t *c, int idx, const printer_snapshot_t *s)
 
     // 有提示时优先显示提示，否则显示 AMS 料位
     lv_color_t col;
-    fmt_note(buf, sizeof(buf), s, &col);
+    fmt_note(buf, sizeof(buf), s, &col, false);
     if (buf[0] || !has || st->ams_trays <= 0) {
         set_hidden(c->ams.row, true);
         set_hidden(c->note, false);
-        set_text(c->note, buf[0] ? buf : "点按查看详情和控制");
+        set_text_dot(c->note, buf[0] ? buf : "点按查看详情和控制");
         set_text_color(c->note, buf[0] ? col : C_MUTED);
     } else {
         set_hidden(c->note, true);
@@ -764,6 +824,67 @@ static void stop_clicked(lv_event_t *e)
     lv_obj_set_height(lv_msgbox_get_footer(s_confirm), 80);
     lv_obj_set_style_bg_opa(lv_msgbox_get_header(s_confirm), LV_OPA_TRANSP, 0);
     lv_obj_add_event_cb(no, confirm_cb, LV_EVENT_CLICKED, (void *)(intptr_t)0);
+}
+
+// 点提示行：弹窗列出全部 HMS / 报错的完整说明
+static lv_obj_t *s_hms_box;
+
+static void hms_box_close(lv_event_t *e)
+{
+    if (s_hms_box) {
+        lv_msgbox_close(s_hms_box);
+        s_hms_box = NULL;
+    }
+}
+
+static void note_clicked(lv_event_t *e)
+{
+    printer_snapshot_t s;
+    if (s_hms_box || !printer_get(s_detail_idx, &s)) return;
+    const bbl_status_t *st = &s.st;
+    bbl_hms_t hms[BBL_HMS_MAX];
+    int nh = hms_sorted(st, hms);
+    if (!nh && !st->print_error) return;
+
+    static char text[1400];
+    size_t p = 0;
+    text[0] = '\0';
+    if (st->print_error) {
+        uint32_t er = st->print_error;
+        const char *t = bbl_error_text(er);
+        p += snprintf(text + p, sizeof(text) - p, "打印机报错 %04X_%04X\n%s\n\n", (unsigned)(er >> 16),
+                      (unsigned)(er & 0xFFFF), t ? t : "未收录的错误码");
+    }
+    for (int i = 0; i < nh && p < sizeof(text); i++) {
+        char code[24];
+        bbl_hms_code_str(code, sizeof(code), hms[i].attr, hms[i].code);
+        const char *t = bbl_hms_text(hms[i].attr, hms[i].code);
+        p += snprintf(text + p, sizeof(text) - p, "%s HMS_%s\n%s\n\n", bbl_hms_level_name(bbl_hms_level(hms[i].code)),
+                      code, t ? t : "未收录的 HMS 码，请看打印机屏幕");
+    }
+    if (st->hms_count > BBL_HMS_MAX && p < sizeof(text))
+        p += snprintf(text + p, sizeof(text) - p, "另有 %d 条未列出，请看打印机屏幕\n\n", st->hms_count - BBL_HMS_MAX);
+    if (p >= sizeof(text)) p = sizeof(text) - 1;
+    while (p > 0 && text[p - 1] == '\n') text[--p] = '\0';
+
+    s_hms_box = lv_msgbox_create(NULL);
+    lv_obj_set_style_text_font(s_hms_box, FONT_S, 0);
+    set_bg_color(s_hms_box, C_CARD);
+    lv_obj_set_style_radius(s_hms_box, 16, 0);
+    lv_obj_set_style_pad_all(s_hms_box, 12, 0);
+    lv_obj_set_width(s_hms_box, 720);
+    lv_obj_t *title = lv_msgbox_add_title(s_hms_box, "打印机提示");
+    lv_obj_set_style_text_font(title, FONT_L, 0);
+    lv_obj_t *body = lv_msgbox_add_text(s_hms_box, text);
+    lv_obj_set_style_pad_ver(body, 12, 0);
+    lv_obj_set_style_text_line_space(body, 4, 0);
+    lv_obj_t *ok = lv_msgbox_add_footer_button(s_hms_box, "知道了");
+    lv_obj_set_size(ok, 160, 56);
+    set_bg_color(ok, C_CARD2);
+    lv_obj_add_event_cb(ok, hms_box_close, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_height(lv_msgbox_get_footer(s_hms_box), 80);
+    lv_obj_set_style_bg_opa(lv_msgbox_get_header(s_hms_box), LV_OPA_TRANSP, 0);
+    lv_obj_set_style_max_height(lv_msgbox_get_content(s_hms_box), 380, 0);
 }
 
 static const char *s_speed_map[] = {"静音", "标准", "运动", "狂暴", ""};
@@ -954,14 +1075,19 @@ static void build_detail(void)
     lv_obj_add_event_cb(d->light_sw, light_changed, LV_EVENT_VALUE_CHANGED, NULL);
     add_ctrl(d->light_sw);
 
-    d->note = mk_label(r, FONT_S, C_MUTED, "");
-    lv_obj_set_width(d->note, 428);
-    lv_label_set_long_mode(d->note, LV_LABEL_LONG_WRAP);
-    lv_obj_set_pos(d->note, 0, 376);
+    // 命令回执放在灯光开关右边（两行），下面整块留给提示 / HMS（4 行，点按看全部）
     d->status = mk_label(r, FONT_S, C_MUTED, "");
-    lv_obj_set_width(d->status, 428);
-    lv_label_set_long_mode(d->status, LV_LABEL_LONG_WRAP);
-    lv_obj_set_pos(d->status, 0, 420);
+    lv_obj_set_size(d->status, 236, 50);
+    lv_label_set_long_mode(d->status, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(d->status, 192, 322);
+    d->note = mk_label(r, FONT_S, C_MUTED, "");
+    lv_obj_set_size(d->note, 428, 4 * 26);
+    lv_obj_set_style_text_line_space(d->note, 3, 0);
+    lv_label_set_long_mode(d->note, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(d->note, 0, 380);
+    lv_obj_add_flag(d->note, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(d->note, 8);
+    lv_obj_add_event_cb(d->note, note_clicked, LV_EVENT_CLICKED, NULL);
 }
 
 static void show_detail(int idx)
@@ -1023,7 +1149,7 @@ static void update_detail(const printer_snapshot_t *s)
     const printer_cfg_t *cfg = printer_cfg(s_detail_idx);
     bool has = s->link == PRINTER_LINK_ONLINE && st->valid;
     bool active = has && bbl_state_is_active(st->gcode_state);
-    char buf[128], t[48];
+    char buf[128], t[48], note[400];
     int64_t tnow = now_ms();
 
     char nm[48];
@@ -1067,8 +1193,8 @@ static void update_detail(const printer_snapshot_t *s)
     update_ams_row(&d->ams, st, has);
 
     lv_color_t col;
-    fmt_note(buf, sizeof(buf), s, &col);
-    set_text(d->note, buf);
+    fmt_note(note, sizeof(note), s, &col, true);
+    set_text_dot(d->note, note);
     set_text_color(d->note, col);
 
     // 控件可用性

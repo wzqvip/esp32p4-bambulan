@@ -35,6 +35,13 @@ typedef struct {
     int remain;       // 余量 %，-1 未知
 } bbl_tray_t;
 
+#define BBL_HMS_MAX 4
+
+typedef struct {
+    uint32_t attr;        // print.hms[].attr
+    uint32_t code;        // print.hms[].code（高 16 位是等级）
+} bbl_hms_t;
+
 typedef struct {
     bool valid;           // 收到过至少一条状态
     bbl_gcode_state_t gcode_state;
@@ -53,7 +60,8 @@ typedef struct {
     char subtask[96];     // subtask_name（任务名）
     char gcode_file[96];
     uint32_t print_error;
-    int hms_count;
+    int hms_count;        // 打印机报的 HMS 条数（可能多于 BBL_HMS_MAX）
+    bbl_hms_t hms[BBL_HMS_MAX];
     int wifi_dbm;
     int64_t start_time;   // gcode_start_time（Unix 秒），0 表示未知
 
