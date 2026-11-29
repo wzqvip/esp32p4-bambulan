@@ -107,13 +107,15 @@ void settings_init(void)
         size_t len = sizeof(*b);
         // 新版本只会往 settings_t 末尾加字段：旧数据比现在短时，读出前面那部分，其余保持默认
         size_t hdr = offsetof(blob_t, s);
+        // 注意 blob 末尾可能有对齐填充：存的长度可能比 hdr + size 多几个字节，所以这里只要求 size 不超过实际长度。
+        // （之前写成 size == len - hdr，settings_t 长度不是 4 的倍数时每次开机都判成无效，设置全丢。）
         if (b && nvs_get_blob(h, "cfg", b, &len) == ESP_OK && len > hdr && b->magic == SETTINGS_MAGIC &&
-            b->size == len - hdr && b->size <= sizeof(settings_t)) {
+            b->size > 0 && b->size <= len - hdr && b->size <= sizeof(settings_t)) {
             memcpy(&s_cur, &b->s, b->size);
             s_cur.tz[sizeof(s_cur.tz) - 1] = 0;
             ESP_LOGI(TAG, "loaded from NVS (%u bytes)", (unsigned)b->size);
         } else {
-            ESP_LOGI(TAG, "no saved settings, using menuconfig defaults");
+            ESP_LOGW(TAG, "saved settings invalid or missing (len %u), using menuconfig defaults", (unsigned)len);
         }
         free(b);
         nvs_close(h);
@@ -147,12 +149,13 @@ void settings_save(const settings_t *s)
     nvs_handle_t h;
     esp_err_t err = nvs_open("bbl_set", NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_blob(h, "cfg", b, sizeof(*b));
+        err = nvs_set_blob(h, "cfg", b, offsetof(blob_t, s) + sizeof(settings_t));
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
     free(b);
     if (err != ESP_OK) ESP_LOGE(TAG, "save failed: %s", esp_err_to_name(err));
+    else ESP_LOGI(TAG, "saved (%u bytes)", (unsigned)sizeof(settings_t));
 #endif
 }
 
