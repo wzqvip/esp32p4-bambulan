@@ -352,12 +352,19 @@ int main(void)
     run(400);
     shot("settings_display");
     idle_check("settings");
-    tap(120, 104 + 66 * 1);
+    // 左侧导航：0 显示、1 声音、2 时间、3 Wi-Fi、4 打印机、5 关于
+    tap(120, 104 + 66 * 2);
     run(300);
     shot("settings_time");
-    tap(120, 104 + 66 * 3);
+    tap(120, 104 + 66 * 4);
     run(300);
     shot("settings_printer");
+    tap(120, 104 + 66 * 5);
+    run(300);
+    shot("settings_about");
+    tap(120, 104 + 66 * 3);
+    run(300);
+    shot("settings_wifi");
     tap(600, 290);
     run(400);
     shot("settings_edit");

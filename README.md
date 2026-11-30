@@ -5,37 +5,92 @@
 
 ![概览](docs/screenshots/overview.png)
 
-| 详情与控制 | 停止前二次确认 | 未开开发者模式时 |
+### 首页
+
+| 上下滑一下翻一整行（这里是演示机器那一行） | 访问码错误 / 连接已满时 |
+|---|---|
+| ![](docs/screenshots/overview_demo_row.png) | ![](docs/screenshots/overview_auth_failed.png) |
+
+### 单台详情与控制
+
+| 打印中 | 停止前二次确认 |
+|---|---|
+| ![](docs/screenshots/detail_running.png) | ![](docs/screenshots/detail_confirm_stop.png) |
+
+| 未开开发者模式（只读，命令被拒） | HMS 提示（点提示行看全部） |
+|---|---|
+| ![](docs/screenshots/detail_readonly.png) | ![](docs/screenshots/detail_hms.png) |
+
+### 设置
+
+| 显示 | 声音 | 时间 |
 |---|---|---|
-| ![](docs/screenshots/detail_running.png) | ![](docs/screenshots/detail_confirm_stop.png) | ![](docs/screenshots/detail_readonly.png) |
+| ![](docs/screenshots/settings_display.png) | ![](docs/screenshots/settings_sound.png) | ![](docs/screenshots/settings_time.png) |
 
-| HMS 提示（点提示行看全部） |
-|---|
-| ![](docs/screenshots/detail_hms.png) |
-
-| 设置：显示 | 设置：打印机 | 屏幕键盘 |
+| Wi‑Fi | 打印机 | 屏幕键盘 |
 |---|---|---|
-| ![](docs/screenshots/settings_display.png) | ![](docs/screenshots/settings_printer.png) | ![](docs/screenshots/settings_edit.png) |
+| ![](docs/screenshots/settings_wifi.png) | ![](docs/screenshots/settings_printer.png) | ![](docs/screenshots/settings_edit.png) |
 
-> 截图是在电脑上用同一份界面代码渲染的（`test/sim`），不是实拍。
+> 截图是在电脑上用同一份界面代码渲染的（`test/sim`），和板子上的画面一致；摄像头画面、预览图、
+> 打印机 IP / 序列号 / 访问码都是模拟器里的假数据。
 
-## 功能（第一版）
+## 功能
 
-- 两台打印机并排的概览页：摄像头实时画面、状态、任务名、进度条、开始时间 / 剩余时间 / 预计完成时间、层数、喷嘴/热床温度、AMS 料位（有料盘但没设耗材类型显示“未知”）和外挂料盘
-- 模型预览图：经 FTPS（990 端口）只读取 3mf 末尾的 ZIP 目录和 `Metadata/plate_N.png` 一项，不下载整个文件，显示在画面左上角
-- 摄像头：直连打印机 6000 端口取 JPEG 流，用 P4 的硬件 JPEG 解码 + PPA 缩放显示；没画面时显示大号进度和原因（固件 01.05 及以上需开开发者模式）
-- 点卡片进详情页：暂停 / 继续、停止（二次确认）、四档调速、喷嘴和热床目标温度（±5 °C、关闭）、冷却风扇、灯光
+**首页（概览）**
+
+- 每张卡片一台打印机，一行两张；超过两台时上下滑一下翻一整行，右边缘有行指示点
+  （翻页由 DMA2D 直接搬帧缓冲，不让 LVGL 每帧重画）
+- 卡片内容：摄像头实时画面、状态、任务名、进度条、开始时间 / 剩余时间 / 预计完成时间、层数、
+  喷嘴/热床温度、AMS 料位（当前料盘加框；有料盘但没设耗材类型显示“未知”）和外挂料盘
+- 打印机名字优先用打印机自己在局域网 SSDP 广播里的名字（App 里起的名字），收不到时用设置里的名称
+- 有 HMS 提示时卡片底部显示条数和最严重的一条
+
+**连接**
+
+- 局域网 MQTT（8883，TLS）直连打印机，不经过拓竹云；打印机开 LAN Only 也能用
+- 断线自动重连；MQTT client_id 按本机 MAC 固定，重启后能顶掉打印机上残留的旧会话；
+  每 5 分钟、或 90 秒没收到消息时请求一次全量状态
+- 访问码错误、TLS 失败、连接已满（打印机局域网连接数有上限）分别提示
+- SNTP 对时（阿里云 / pool.ntp.org），显示时钟和预计完成时间
+
+**摄像头与预览图**
+
+- 摄像头：直连打印机 6000 端口取 JPEG 流，P4 硬件 JPEG 解码 + PPA 缩放显示；
+  没画面时显示大号进度和原因（被 Bambu Studio 占用、访问码错误、固件需要开发者模式等）
+- 模型预览图：经 FTPS（990 端口）读取任务 3mf 里的 `Metadata/plate_N.png`，显示在画面左上角
+
+**单台详情（点卡片进入）**
+
+- 暂停 / 继续、停止（二次确认）、四档调速（静音 / 标准 / 运动 / 狂暴）
+- 喷嘴和热床目标温度（±5 °C、关闭）、冷却风扇、灯光
 - 显示打印机的命令回执；命令被拒时直接提示原因
-- HMS 提示和 print_error 报错解码成中文：首页卡片显示条数和最严重的一条，详情页显示等级、码和说明，
-  点提示行弹窗列出全部。码表 `main/bambu/hms_table.c` 由 `tools/gen_hms_table.py` 从 ha-bambulab（MIT）
-  打包的拓竹官方文本生成（只取 A1 适用条目，约 6300 条 HMS + 1700 条报错码，约 600 KB）；查不到时显示原码
 - 自动识别打印机是否开启了开发者模式（`print.fun` / `flag3`），未开启时标记“只读”
-- 断线自动重连，每 5 分钟、或 90 秒没收到消息时请求一次全量状态
-- SNTP 对时（阿里云 NTP），显示时钟和预计完成时间
-- 设置页（概览左上角“设置”）：亮度、自动息屏（打印状态变化时自动亮屏）、切页动画、摄像头开关、时区、
-  Wi-Fi、打印机 IP / 序列号 / 访问码、重启和恢复默认。存在 NVS 里；menuconfig 的值只作为第一次开机的默认值
-- 切页默认直接切换（滑动动画可在设置里打开）
-- menuconfig「调试」里有：串口打印渲染耗时/帧率、自动来回切页、摄像头调试模式，默认全关
+
+**HMS / 报错解码**
+
+- HMS 提示和 print_error 报错解码成中文：详情页显示等级、码和说明，点提示行弹窗列出全部，最严重的排前面
+- 码表 `main/bambu/hms_table.c` 由 `tools/gen_hms_table.py` 从 ha-bambulab（MIT）打包的拓竹官方文本生成
+  （只取 A1 适用条目，约 6300 条 HMS + 1700 条报错码，约 600 KB）；查不到时显示原码
+
+**声音**
+
+- 打印开始、完成、失败时播放提示音，经板载 I2S 功放输出；功放只在播放时打开，平时没有底噪
+- 6 种声音（叮咚、上行三音、完成旋律、电子提示、柔和钟声、下行提示）运行时合成，不占 Flash 存音频；
+  每个事件可单独选声音或关掉，音量可调，选中时试听一次
+
+**设置页（概览左上角“设置”）**
+
+- 显示：亮度、自动息屏（关背光或调暗到 10% / 30%，点一下唤醒）、打印时保持常亮、切页滑动动画、
+  摄像头开关、右下角 FPS / CPU 小字
+- 声音：见上
+- 时间：当前时间、网络对时状态、时区
+- Wi‑Fi：SSID / 密码（屏幕键盘输入），保存后重启
+- 打印机：每台的名称、IP、序列号、局域网访问码；0~4 台**演示机器**（不联网的虚拟打印机，
+  进度随时间走，控制命令在本地生效，用来展示界面）
+- 关于：固件版本、运行时间、可用内存；重启、恢复默认
+- 全部存在 NVS 里；menuconfig 的值只作为第一次开机的默认值
+
+**调试**（menuconfig「调试」，默认全关）：串口打印渲染耗时/帧率、自动来回切页、摄像头调试模式。
 
 ## 硬件
 
@@ -110,12 +165,20 @@ main/
     printer.c       每台打印机一个 MQTT/TLS 连接
     camera.c        摄像头取流（TLS 6000）+ 硬件 JPEG 解码 + PPA 缩放
     cover.c         模型预览图（FTPS 990，按需读取 3mf 里的 PNG）
-  ui/ui.c           LVGL 界面
+    hms.c / hms_table.c HMS 与报错码中文解码（码表由 tools/gen_hms_table.py 生成）
+    discover.c      监听 SSDP 广播，取打印机自己的名字
+    demo.c          演示机器
+  audio.c           提示音合成 + I2S 功放
+  settings.c        设置（NVS）
+  ui/ui.c           LVGL 界面：首页、详情
+  ui/ui_settings.c  设置页、自动息屏
+  ui/ui_slide.c     切页 / 翻行动画
   ui/fonts/         生成好的中文字体（Noto Sans SC，含 GB2312 一级常用字）
   certs/bambu_ca.pem 拓竹打印机 CA（来自 ha-bambulab，MIT）
 test/host/          解析器单元测试：make -C test/host
-test/sim/           在电脑上渲染界面截图
+test/sim/           在电脑上渲染界面截图（README 里的图就是它生成的）
 tools/gen_fonts.py  重新生成字体（改了界面文字后运行）
+tools/gen_hms_table.py 重新生成 HMS 码表
 ```
 
 ## 在电脑上测试
@@ -128,6 +191,10 @@ make -C test/host IDF_PATH=~/esp/esp-idf
 cmake -S test/sim -B build-sim -DLVGL_DIR=/path/to/lvgl -DCJSON_DIR=$IDF_PATH/components/json/cJSON
 cmake --build build-sim && (cd build-sim && ./sim)
 ```
+
+模拟器把每个画面写成 `*.ppm`，转成 PNG 后放进 `docs/screenshots/`。同时会检查每个页面静止 2 秒内的重画次数（应为 0）。
+Windows 上用 MinGW gcc 编译时缺 `setenv` / `localtime_r`，可以用 `-include` 一个小头文件补上
+（`setenv` 映射到 `_putenv_s`，并定义 `_POSIX_THREAD_SAFE_FUNCTIONS`）。
 
 ## 参考与许可
 
