@@ -147,8 +147,21 @@ void cover_bind_image(int idx, lv_obj_t *img)
 }
 void cover_start_all(void) {}
 bool cover_has_image(int idx) { return idx == 0; }
+// 有 cover.argb（tools/grab_cover.py 从打印机读的真实 plate 图，128x128 BGRA）就用它，否则画一个剪影
+static bool load_cover_file(void)
+{
+    FILE *f = fopen("cover.argb", "rb");
+    if (!f) return false;
+    size_t n = fread(s_cover, 1, sizeof(s_cover), f);
+    fclose(f);
+    if (n != sizeof(s_cover)) return false;
+    printf("cover: using cover.argb\n");
+    return true;
+}
+
 static void fake_cover(void)
 {
+    if (!load_cover_file())
     for (int y = 0; y < COVER_SIZE; y++)
         for (int x = 0; x < COVER_SIZE; x++) {
             int dx = x - 64, dy = y - 70;

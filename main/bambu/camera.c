@@ -319,6 +319,7 @@ void camera_start_all(void)
             ESP_LOGE(TAG, "no memory for camera %d", i);
             continue;
         }
-        xTaskCreatePinnedToCore(cam_task, "cam", 6144, c, 3, NULL, 0);
+        // 栈放 PSRAM：内部 RAM 要留给 Wi-Fi（esp_hosted 的 SDIO 收发缓冲），实测几路 TLS 都连上后只剩几 KB，会分配失败重启
+        xTaskCreatePinnedToCoreWithCaps(cam_task, "cam", 6144, c, 3, NULL, 0, MALLOC_CAP_SPIRAM);
     }
 }

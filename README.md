@@ -31,8 +31,8 @@
 |---|---|---|
 | ![](docs/screenshots/settings_wifi.png) | ![](docs/screenshots/settings_printer.png) | ![](docs/screenshots/settings_edit.png) |
 
-> 截图是在电脑上用同一份界面代码渲染的（`test/sim`），和板子上的画面一致。一号机的摄像头画面是从真实打印机
-> 抓的一帧（`tools/grab_camera.py`）；预览图、打印状态和打印机 IP / 序列号 / 访问码是模拟器里的假数据。
+> 截图是在电脑上用同一份界面代码渲染的（`test/sim`），和板子上的画面一致。一号机的摄像头画面和左上角的模型预览图
+> 是从真实打印机读的（`tools/grab_camera.py`、`tools/grab_cover.py`）；打印状态和打印机 IP / 序列号 / 访问码是模拟器里的假数据。
 
 ## 功能
 
@@ -57,7 +57,9 @@
 
 - 摄像头：直连打印机 6000 端口取 JPEG 流，P4 硬件 JPEG 解码 + PPA 缩放显示；
   没画面时显示大号进度和原因（被 Bambu Studio 占用、访问码错误、固件需要开发者模式等）
-- 模型预览图：经 FTPS（990 端口）读取任务 3mf 里的 `Metadata/plate_N.png`，显示在画面左上角
+- 模型预览图：经 FTPS（990 端口）找到任务的 3mf，从开头顺着 ZIP 本地文件头读，读到 `Metadata/plate_N.png`
+  就断开（一般十几 KB、不到 1 秒；打印机 FTP 不支持断点续传，以前要把十几 MB 的 3mf 整个读完，要两分钟）。
+  显示在画面左上角，设置里可关。Bambuddy 等工具直接发 gcode（不是 3mf）时打印机上没有预览图，就不显示
 
 **单台详情（点卡片进入）**
 
@@ -81,11 +83,11 @@
 **设置页（概览左上角“设置”）**
 
 - 显示：亮度、自动息屏（关背光或调暗到 10% / 30%，点一下唤醒）、打印时保持常亮、切页滑动动画、
-  摄像头开关、右下角 FPS / CPU 小字
+  摄像头开关、模型预览开关、右下角 FPS / CPU 小字
 - 声音：见上
 - 时间：当前时间、网络对时状态、时区
 - Wi‑Fi：SSID / 密码（屏幕键盘输入），保存后重启
-- 打印机：每台的名称、IP、序列号、局域网访问码；0~4 台**演示机器**（不联网的虚拟打印机，
+- 打印机：每台的名称、IP、序列号、局域网访问码（序列号和访问码默认用圆点遮住，点旁边的“显示”看明文）；0~4 台**演示机器**（不联网的虚拟打印机，
   进度随时间走，控制命令在本地生效，用来展示界面）
 - 关于：固件版本、运行时间、可用内存；重启、恢复默认
 - 全部存在 NVS 里；menuconfig 的值只作为第一次开机的默认值
@@ -179,6 +181,7 @@ test/host/          解析器单元测试：make -C test/host
 test/sim/           在电脑上渲染界面截图（README 里的图就是它生成的）
 tools/gen_fonts.py  重新生成字体（改了界面文字后运行）
 tools/gen_hms_table.py 重新生成 HMS 码表
+tools/grab_camera.py / grab_cover.py 从打印机抓摄像头一帧 / 当前任务的预览图，给模拟器截图用
 ```
 
 ## 在电脑上测试
@@ -192,8 +195,9 @@ cmake -S test/sim -B build-sim -DLVGL_DIR=/path/to/lvgl -DCJSON_DIR=$IDF_PATH/co
 cmake --build build-sim && (cd build-sim && ./sim)
 ```
 
-想用真实摄像头画面：先在屏幕设置里关掉摄像头（打印机同时只给一路视频），再运行
-`python tools/grab_camera.py 1 build-sim`，它从本地 `sdkconfig` 读 IP 和访问码，抓一帧存成模拟器读的 `camera.rgb565`。
+想用真实画面：运行 `python tools/grab_camera.py 1 build-sim` 和 `python tools/grab_cover.py 1 build-sim`，
+它们从本地 `sdkconfig` 读 IP / 序列号 / 访问码（不打印），分别存成模拟器读的 `camera.rgb565`（摄像头一帧）
+和 `cover.argb`（当前任务的 plate 图）。
 
 模拟器把每个画面写成 `*.ppm`，转成 PNG 后放进 `docs/screenshots/`。同时会检查每个页面静止 2 秒内的重画次数（应为 0）。
 Windows 上用 MinGW gcc 编译时缺 `setenv` / `localtime_r`，可以用 `-include` 一个小头文件补上
@@ -215,6 +219,9 @@ Windows 上用 MinGW gcc 编译时缺 `setenv` / `localtime_r`，可以用 `-inc
 - **不要**用 `direct_mode` + 2 块帧缓冲 + `avoid_tearing`（vsync 换缓冲）：录像测得整屏亮度抖动约 ±3%，背光开满也一样。
 - **不要**加一直在跑的动画（呼吸灯、循环动效等），界面只在内容变化时局部刷新。定时刷新里给控件设值时要先比较，值没变就不要调 LVGL 的 set 函数（`lv_obj_set_style_*`、`lv_obj_align*` 即使值相同也会让该区域重画）。模拟器 `test/sim` 会检查静止 2 秒内的重画次数，应为 0。
 - 右下角小字（设置里可关）：FPS 是最近 1 秒真正重画的帧数，界面不动时应为 0；1% low 是最近 256 帧中最慢 1% 的帧耗时换算的帧率；CPU 是两个核各自的占用。
+- 内部 RAM 很紧：Wi‑Fi 走 esp_hosted（SDIO），它的收发缓冲必须在内部 RAM。两台打印机的 MQTT、摄像头、FTPS 都连上后，
+  实测内部 RAM 一度只剩约 1.5 KB，SDIO 驱动申请缓冲失败就 assert 重启。所以预览图、摄像头、SSDP 发现这几个任务的栈
+  用 `xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)` 放在 PSRAM（最低还剩约 43 KB）。新加任务也照此处理。
 - **不要**让 DPI 的 vsync 中断常开（挂 `on_refresh_done` 就会打开）：实测静止画面亮度抖动 1.5~3%。只在切页滑动的 250ms 里打开。
 - 切页滑动（设置里可开）：LVGL 自带的整屏滑动每帧要重画两页所有控件，只有 18.6fps，瓶颈是 CPU 绘制和 PSRAM 带宽，不是等送屏。现在的做法是切页前把两页各拍成一张图，动画期间由 DMA2D 每个 vsync 按条带直接拷进帧缓冲，不经过 LVGL，实测约 56fps、没有撕裂（`board_slide`；PPA SRM 只有 34fps，作退路）。
 

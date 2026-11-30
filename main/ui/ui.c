@@ -13,6 +13,7 @@
 #include "camera.h"
 #include "cover.h"
 #include "hms.h"
+#include "settings.h"
 #include "net.h"
 #include "printer.h"
 
@@ -256,8 +257,7 @@ static void update_camview(camview_t *v, int idx, bool has, int pct)
         set_text(v->msg, "演示机器 · 没有实时画面");
         return;
     }
-    if (cover_has_image(idx)) set_hidden(v->cov_box, false);
-    else set_hidden(v->cov_box, true);
+    set_hidden(v->cov_box, !(!settings_get()->cover_off && cover_has_image(idx)));
     camera_state_t cs = camera_state(idx);
     bool live = cs == CAMERA_STREAMING && camera_has_frame(idx);
     if (live) {

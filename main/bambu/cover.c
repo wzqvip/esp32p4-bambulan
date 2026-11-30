@@ -23,6 +23,7 @@ static const char *TAG = "cover";
 #define TAIL_LEN (64 * 1024)          // 读 3mf 末尾这么多字节找 ZIP 目录
 #define PNG_MAX (2 * 1024 * 1024)
 #define FILE_MAX (16 * 1024 * 1024)       // 3mf 超过这个大小就不取预览图
+#define PREFIX_MAX (1024 * 1024)          // 先只读开头这么多找 plate 图，找不到才整个读
 #define POLL_MS 3000
 #define RETRY_MS 60000
 #define MAX_TRIES 3
@@ -200,8 +201,14 @@ static long ftp_size(ftp_t *f, const char *path)
     return strtol(f->line + 4, NULL, 10);
 }
 
-// 读文件 [off, off+len) 到 buf，返回实际读到的字节数，-1 表示失败（控制连接可能已不可用）
-static int ftp_read_range(ftp_t *f, const char *path, long off, size_t len, uint8_t *buf)
+// 每读到这么多新数据问一次 stop，返回 true 就提前断开数据连接
+#define STOP_CHECK_STEP (16 * 1024)
+typedef bool (*ftp_stop_fn)(const uint8_t *buf, size_t got, void *ctx);
+
+// 读文件 [off, off+len) 到 buf，返回实际读到的字节数，-1 表示失败（控制连接可能已不可用）。
+// stop 非空时边读边检查，返回 true 就不再往下读（之后控制连接可能也被服务器断开，调用方读完就关）
+static int ftp_read_range(ftp_t *f, const char *path, long off, size_t len, uint8_t *buf, ftp_stop_fn stop,
+                          void *stop_ctx)
 {
     int rc;
 #define FAIL_IF(cond, what)                                                                  \
@@ -240,15 +247,25 @@ static int ftp_read_range(ftp_t *f, const char *path, long off, size_t len, uint
         if (data) esp_tls_conn_destroy(data);
         return -1;
     }
-    size_t got = 0;
+    size_t got = 0, next_check = STOP_CHECK_STEP;
+    bool stopped = false;
     while (got < len) {
         int r = esp_tls_conn_read(data, buf + got, len - got);
         if (r == ESP_TLS_ERR_SSL_WANT_READ || r == ESP_TLS_ERR_SSL_WANT_WRITE) continue;
         if (r <= 0) break;
         got += r;
+        if (stop && got >= next_check) {
+            next_check = got + STOP_CHECK_STEP;
+            if (stop(buf, got, stop_ctx)) {
+                stopped = true;
+                break;
+            }
+        }
     }
     esp_tls_conn_destroy(data);
-    ESP_LOGI(TAG, "[%s] RETR @%ld: got %u/%u bytes", f->cfg->name, off, (unsigned)got, (unsigned)len);
+    ESP_LOGI(TAG, "[%s] RETR @%ld: got %u/%u bytes%s", f->cfg->name, off, (unsigned)got, (unsigned)len,
+             stopped ? " (stopped early)" : "");
+    if (stopped) return (int)got;   // 服务器会回 426 或直接断开控制连接，不再等应答
     // 提前关闭数据连接时服务器回 426/451，读完到 EOF 时回 226，都算正常
     c = ftp_resp(f);
     if (c < 0) ESP_LOGW(TAG, "[%s] no transfer reply", f->cfg->name);   // 数据已读完就不算失败
@@ -308,6 +325,50 @@ static bool zip_find(const uint8_t *cd, size_t cd_len, const char *name, zip_ent
         i += 46 + n + m + k;
     }
     return found_fallback;
+}
+
+// 从文件开头顺着本地文件头往后找 name（拓竹切片软件把 plate_N.png 放在 3mf 最前面，
+// 不用把动辄十几 MB 的 3mf 整个读完）。找到且数据已完整在 buf 里返回 1；
+// 还没读到返回 0；遇到没法跳过的条目（大小写在数据描述符里）返回 -1
+typedef struct {
+    const char *name;
+    uint64_t data_off, comp, uncomp;
+    uint16_t method;
+    int result;
+} zip_scan_t;
+
+static int zip_scan_local(const uint8_t *buf, size_t len, zip_scan_t *z)
+{
+    size_t nlen = strlen(z->name);
+    for (uint64_t i = 0; i + 30 <= len;) {
+        const uint8_t *h = buf + i;
+        if (rd32(h) != 0x04034b50) return -1;
+        uint16_t flags = rd16(h + 6), n = rd16(h + 26), m = rd16(h + 28);
+        uint64_t comp = rd32(h + 18), uncomp = rd32(h + 22);
+        if (i + 30 + n + m > len) return 0;
+        const uint8_t *x = h + 30 + n, *xe = x + m;
+        while (x + 4 <= xe) {   // zip64：本地头里的扩展字段按 原始大小、压缩大小 的顺序
+            uint16_t id = rd16(x), sz = rd16(x + 2);
+            if (id == 0x0001 && sz >= 16) uncomp = rd64(x + 4), comp = rd64(x + 12);
+            x += 4 + sz;
+        }
+        if ((flags & 0x08) && comp == 0) return -1;
+        uint64_t data = i + 30 + n + m;
+        if (n == nlen && memcmp(h + 30, z->name, n) == 0) {
+            if (data + comp > len) return 0;
+            z->data_off = data, z->comp = comp, z->uncomp = uncomp, z->method = rd16(h + 8);
+            return 1;
+        }
+        i = data + comp;
+    }
+    return 0;
+}
+
+static bool zip_scan_stop(const uint8_t *buf, size_t got, void *ctx)
+{
+    zip_scan_t *z = ctx;
+    z->result = zip_scan_local(buf, got, z);
+    return z->result != 0;   // 找到了，或者确定顺着找不下去（那就读完整个文件走中央目录）
 }
 
 // 在文件尾部缓冲里定位中央目录：返回其在文件中的偏移和长度
@@ -498,46 +559,65 @@ static bool fetch_cover(cover_t *c, const bbl_status_t *st)
         ESP_LOGW(TAG, "[%s] %s is %ld bytes, too large for preview", cfg->name, path, size);
         goto out;
     }
-    // 打印机的 FTP 不支持 REST（回 502），也不能中途断开数据连接（会连控制连接一起断），
-    // 所以整个 3mf 读进 PSRAM 再找 ZIP 目录
+    // 打印机的 FTP 不支持 REST（回 502），只能从头读。plate_N.png 一般就在 3mf 最前面，
+    // 边读边顺着本地文件头找，找到就断开（控制连接可能跟着断，反正读完就关）；找不到再整个读完走中央目录
     ESP_LOGI(TAG, "[%s] reading %s (%ld bytes)", cfg->name, path, size);
-    file = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+    // 先只申请开头那一段：整份 3mf 动辄十几 MB，一直占着 PSRAM 会让后面的 PNG 解码申请不到内存
+    long first = size < PREFIX_MAX ? size : PREFIX_MAX;
+    file = heap_caps_malloc(first, MALLOC_CAP_SPIRAM);
     if (!file) goto out;
     int64_t t0 = esp_timer_get_time();
-    int got = ftp_read_range(&f, path, 0, size, file);
-    if (got != size) {
-        ESP_LOGW(TAG, "[%s] read %d/%ld", cfg->name, got, size);
-        goto out;
-    }
-    ESP_LOGI(TAG, "[%s] downloaded in %lld ms", cfg->name, (esp_timer_get_time() - t0) / 1000);
-
-    uint64_t cd_off, cd_size;
-    long tail_off = size > TAIL_LEN ? size - TAIL_LEN : 0;
-    if (!zip_locate_cd(file + tail_off, size - tail_off, tail_off, &cd_off, &cd_size) ||
-        cd_off + cd_size > (uint64_t)size) {
-        ESP_LOGW(TAG, "[%s] ZIP directory not found", cfg->name);
-        goto out;
-    }
     char want[40];
     snprintf(want, sizeof(want), "Metadata/plate_%d.png", plate_index(st));
+    zip_scan_t scan = {.name = want};
+    int got = ftp_read_range(&f, path, 0, first, file, zip_scan_stop, &scan);
+    uint64_t data_off;
     zip_entry_t z;
-    if (!zip_find(file + cd_off, cd_size, want, &z)) {
-        ESP_LOGW(TAG, "[%s] no plate preview in 3mf", cfg->name);
-        goto out;
+    if (scan.result == 1) {
+        ESP_LOGI(TAG, "[%s] found %s after %d KB in %lld ms", cfg->name, want, got / 1024,
+                 (esp_timer_get_time() - t0) / 1000);
+        data_off = scan.data_off;
+        z = (zip_entry_t){.method = scan.method, .comp = scan.comp, .uncomp = scan.uncomp};
+    } else {
+        // 顺着找不到（例如条目用了数据描述符）：只能整个读完，再从末尾的中央目录找
+        if (got != size) {
+            ftp_close(&f);
+            free(file);
+            file = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+            if (!file || !ftp_open(&f, cfg)) goto out;
+            got = ftp_read_range(&f, path, 0, size, file, NULL, NULL);
+        }
+        if (got != size) {
+            ESP_LOGW(TAG, "[%s] read %d/%ld", cfg->name, got, size);
+            goto out;
+        }
+        ESP_LOGI(TAG, "[%s] downloaded in %lld ms", cfg->name, (esp_timer_get_time() - t0) / 1000);
+
+        uint64_t cd_off, cd_size;
+        long tail_off = size > TAIL_LEN ? size - TAIL_LEN : 0;
+        if (!zip_locate_cd(file + tail_off, size - tail_off, tail_off, &cd_off, &cd_size) ||
+            cd_off + cd_size > (uint64_t)size) {
+            ESP_LOGW(TAG, "[%s] ZIP directory not found", cfg->name);
+            goto out;
+        }
+        if (!zip_find(file + cd_off, cd_size, want, &z)) {
+            ESP_LOGW(TAG, "[%s] no plate preview in 3mf", cfg->name);
+            goto out;
+        }
+        ESP_LOGI(TAG, "[%s] entry: method %u comp %llu uncomp %llu at %llu", cfg->name, z.method,
+                 (unsigned long long)z.comp, (unsigned long long)z.uncomp, (unsigned long long)z.local_off);
+        if (z.local_off + 30 > (uint64_t)size || rd32(file + z.local_off) != 0x04034b50) {
+            ESP_LOGW(TAG, "[%s] bad local header", cfg->name);
+            goto out;
+        }
+        const uint8_t *lh = file + z.local_off;
+        data_off = z.local_off + 30 + rd16(lh + 26) + rd16(lh + 28);
+        if (data_off + z.comp > (uint64_t)size) {
+            ESP_LOGW(TAG, "[%s] entry truncated", cfg->name);
+            goto out;
+        }
     }
-    ESP_LOGI(TAG, "[%s] entry: method %u comp %llu uncomp %llu at %llu", cfg->name, z.method,
-             (unsigned long long)z.comp, (unsigned long long)z.uncomp, (unsigned long long)z.local_off);
     if (z.comp == 0 || z.comp > PNG_MAX || z.uncomp > PNG_MAX || (z.method != 0 && z.method != 8)) goto out;
-    if (z.local_off + 30 > (uint64_t)size || rd32(file + z.local_off) != 0x04034b50) {
-        ESP_LOGW(TAG, "[%s] bad local header", cfg->name);
-        goto out;
-    }
-    const uint8_t *lh = file + z.local_off;
-    uint64_t data_off = z.local_off + 30 + rd16(lh + 26) + rd16(lh + 28);
-    if (data_off + z.comp > (uint64_t)size) {
-        ESP_LOGW(TAG, "[%s] entry truncated", cfg->name);
-        goto out;
-    }
 
     const uint8_t *png_data = file + data_off;
     size_t png_len = z.comp;
@@ -553,8 +633,9 @@ static bool fetch_cover(cover_t *c, const bbl_status_t *st)
     }
     unsigned w, h;
     // 注意：LVGL 改过的 lodepng 输出的不是像素数组，而是 lv_draw_buf_t*（像素仍是 RGBA 字节序）
-    if (lodepng_decode32((unsigned char **)&img, &w, &h, png_data, png_len) != 0 || !img || !w || !h) {
-        ESP_LOGW(TAG, "[%s] PNG decode failed", cfg->name);
+    unsigned pe = lodepng_decode32((unsigned char **)&img, &w, &h, png_data, png_len);
+    if (pe != 0 || !img || !w || !h) {
+        ESP_LOGW(TAG, "[%s] PNG decode failed: %u %s (%u bytes)", cfg->name, pe, lodepng_error_text(pe), (unsigned)png_len);
         goto out;
     }
     scale_rgba(img->data, w, h, img->header.stride, c->buf[c->front ^ 1]);
@@ -576,7 +657,7 @@ static void cover_task(void *arg)
     int tries = 0;
     int64_t next_try = 0;
     printer_snapshot_t *s = heap_caps_malloc(sizeof(*s), MALLOC_CAP_SPIRAM);
-    if (!s) vTaskDelete(NULL);
+    while (!s) vTaskDelay(portMAX_DELAY);   // 栈在 PSRAM（WithCaps 创建），不能用 vTaskDelete 自删
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
@@ -634,6 +715,7 @@ void cover_start_all(void)
             continue;
         }
         // 控制连接 + 数据连接各做一次 TLS 握手，嵌套较深，8K 栈会溢出写坏堆
-        xTaskCreatePinnedToCore(cover_task, "cover", 16384, c, 2, NULL, 0);
+        // 栈放 PSRAM：内部 RAM 要留给 Wi-Fi（esp_hosted 的 SDIO 收发缓冲），实测几路 TLS 都连上后只剩几 KB，会分配失败重启
+        xTaskCreatePinnedToCoreWithCaps(cover_task, "cover", 16384, c, 2, NULL, 0, MALLOC_CAP_SPIRAM);
     }
 }

@@ -25,7 +25,7 @@ static lv_obj_t *s_nav[NAV_N], *s_sec[NAV_N];
 static int s_cur_sec;
 
 // 显示
-static lv_obj_t *s_bright, *s_bright_val, *s_sleep_dd, *s_level_dd, *s_print_sw, *s_anim_sw, *s_cam_sw, *s_stats_sw;
+static lv_obj_t *s_bright, *s_bright_val, *s_sleep_dd, *s_level_dd, *s_print_sw, *s_anim_sw, *s_cam_sw, *s_cov_sw, *s_stats_sw;
 // 时间
 static lv_obj_t *s_now, *s_sync, *s_tz_dd;
 // Wi-Fi / 打印机：改的是 s_edit，保存时才写回
@@ -174,6 +174,8 @@ static void stats_changed(lv_event_t *e) { SAVE_NOW(s->perf_overlay = lv_obj_has
 
 static void cam_changed(lv_event_t *e) { SAVE_NOW(s->camera_on = lv_obj_has_state(s_cam_sw, LV_STATE_CHECKED)); }
 
+static void cov_changed(lv_event_t *e) { SAVE_NOW(s->cover_off = !lv_obj_has_state(s_cov_sw, LV_STATE_CHECKED)); }
+
 static int index_of_u16(const uint16_t *a, int n, int v)
 {
     for (int i = 0; i < n; i++)
@@ -218,6 +220,9 @@ static void build_display(lv_obj_t *sec)
 
     r = row(sec, "摄像头实时画面", "关闭后不再连接打印机摄像头");
     s_cam_sw = mk_switch(r, st->camera_on, cam_changed);
+
+    r = row(sec, "显示模型预览", "画面左上角显示当前任务的模型图（从打印机里的 3mf 读取）");
+    s_cov_sw = mk_switch(r, !st->cover_off, cov_changed);
 
     r = row(sec, "显示帧率和 CPU 占用", "右下角小字：FPS、1% low、每帧耗时、两个核的 CPU");
     s_stats_sw = mk_switch(r, st->perf_overlay, stats_changed);
@@ -346,6 +351,8 @@ typedef struct {
     size_t cap;
     lv_obj_t *val;      // 行上显示值的 label
     bool secret;        // 行上显示成圆点
+    bool revealed;      // 点了“显示”按钮，暂时显示明文
+    lv_obj_t *eye;      // “显示 / 隐藏”按钮（可切换明文的行才有）
     lv_obj_t *save_btn; // 改了之后启用的保存按钮
 } edit_target_t;
 
@@ -358,7 +365,7 @@ static void show_value(edit_target_t *t)
 {
     char buf[80];
     if (!t->dst[0]) snprintf(buf, sizeof(buf), "（未设置）");
-    else if (t->secret) snprintf(buf, sizeof(buf), "••••••••");
+    else if (t->secret && !t->revealed) snprintf(buf, sizeof(buf), "••••••••");
     else snprintf(buf, sizeof(buf), "%s", t->dst);
     set_text(t->val, buf);
 }
@@ -437,7 +444,17 @@ static void edit_open(lv_event_t *e)
     lv_obj_add_event_cb(kb, edit_kb_event, LV_EVENT_CANCEL, NULL);
 }
 
-static void edit_row(lv_obj_t *sec, const char *title, char *dst, size_t cap, bool secret, lv_obj_t *save_btn)
+static void reveal_clicked(lv_event_t *e)
+{
+    edit_target_t *t = lv_event_get_user_data(e);
+    t->revealed = !t->revealed;
+    lv_label_set_text(lv_obj_get_child(t->eye, 0), t->revealed ? "隐藏" : "显示");
+    show_value(t);
+}
+
+// revealable：值默认用圆点遮住，旁边放一个“显示”按钮切换明文
+static void edit_row(lv_obj_t *sec, const char *title, char *dst, size_t cap, bool secret, bool revealable,
+                     lv_obj_t *save_btn)
 {
     edit_target_t *t = &s_targets[s_ntargets++];
     t->dst = dst;
@@ -451,6 +468,13 @@ static void edit_row(lv_obj_t *sec, const char *title, char *dst, size_t cap, bo
     lv_obj_align(chev, LV_ALIGN_RIGHT_MID, -4, 0);
     t->val = label(r, FONT_S, C_MUTED, "");
     lv_obj_align(t->val, LV_ALIGN_RIGHT_MID, -34, 0);
+    t->revealed = false;
+    t->eye = NULL;
+    if (revealable) {
+        t->eye = button(r, "显示", C_CARD2, 72, 40, reveal_clicked, t);
+        lv_obj_align(t->eye, LV_ALIGN_RIGHT_MID, -34, 0);
+        lv_obj_align(t->val, LV_ALIGN_RIGHT_MID, -34 - 72 - 14, 0);
+    }
     t->save_btn = save_btn;
     show_value(t);
     lv_obj_add_event_cb(r, edit_open, LV_EVENT_CLICKED, t);
@@ -526,8 +550,8 @@ static void build_wifi(lv_obj_t *sec)
     s_wifi_info = label(r, FONT_S, C_MUTED, "-");
     lv_obj_align(s_wifi_info, LV_ALIGN_RIGHT_MID, 0, 0);
     s_wifi_save = save_button(sec);   // 编辑行要引用它，先建，最后挪到底部
-    edit_row(sec, "网络名称 (SSID)", s_edit.wifi_ssid, sizeof(s_edit.wifi_ssid), false, s_wifi_save);
-    edit_row(sec, "密码", s_edit.wifi_pass, sizeof(s_edit.wifi_pass), true, s_wifi_save);
+    edit_row(sec, "网络名称 (SSID)", s_edit.wifi_ssid, sizeof(s_edit.wifi_ssid), false, false, s_wifi_save);
+    edit_row(sec, "密码", s_edit.wifi_pass, sizeof(s_edit.wifi_pass), true, false, s_wifi_save);
     lv_obj_t *note = label(sec, FONT_S, C_MUTED, "Wi-Fi 由板载 ESP32-C6 连接，只支持 2.4GHz。");
     lv_obj_set_style_pad_top(note, 12, 0);
     lv_obj_move_to_index(lv_obj_get_parent(s_wifi_save), -1);
@@ -551,10 +575,10 @@ static void build_printers(lv_obj_t *sec)
         s_plink[i] = label(r, FONT_S, C_MUTED, "");
         lv_obj_align(s_plink[i], LV_ALIGN_RIGHT_MID, 0, 0);
         settings_printer_t *p = &s_edit.printer[i];
-        edit_row(sec, "名称（收不到打印机广播时显示）", p->name, sizeof(p->name), false, s_printer_save);
-        edit_row(sec, "IP 地址", p->host, sizeof(p->host), false, s_printer_save);
-        edit_row(sec, "序列号 (SN)", p->serial, sizeof(p->serial), false, s_printer_save);
-        edit_row(sec, "局域网访问码", p->access_code, sizeof(p->access_code), false, s_printer_save);
+        edit_row(sec, "名称（收不到打印机广播时显示）", p->name, sizeof(p->name), false, false, s_printer_save);
+        edit_row(sec, "IP 地址", p->host, sizeof(p->host), false, false, s_printer_save);
+        edit_row(sec, "序列号 (SN)", p->serial, sizeof(p->serial), true, true, s_printer_save);
+        edit_row(sec, "局域网访问码", p->access_code, sizeof(p->access_code), true, true, s_printer_save);
     }
     lv_obj_t *r = row(sec, "演示机器", "不联网的虚拟打印机，用来展示界面（保存后重启生效）");
     lv_obj_set_style_text_color(lv_obj_get_child(r, 0), C_GREEN, 0);

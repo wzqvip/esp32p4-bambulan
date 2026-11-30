@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -146,7 +147,6 @@ static void discover_task(void *arg)
             handle_packet(buf);
         }
     }
-    vTaskDelete(NULL);
 }
 
 void discover_start(void)
@@ -154,5 +154,6 @@ void discover_start(void)
     static bool started;
     if (started) return;
     started = true;
-    xTaskCreatePinnedToCore(discover_task, "discover", 4096, NULL, 2, NULL, 0);
+    // 栈放 PSRAM：内部 RAM 要留给 Wi-Fi（esp_hosted 的 SDIO 收发缓冲），实测几路 TLS 都连上后只剩几 KB，会分配失败重启
+    xTaskCreatePinnedToCoreWithCaps(discover_task, "discover", 4096, NULL, 2, NULL, 0, MALLOC_CAP_SPIRAM);
 }

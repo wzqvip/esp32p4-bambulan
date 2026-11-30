@@ -37,6 +37,9 @@ typedef struct {
     bool sound_on;
     uint8_t volume;          // 0..100
     uint8_t snd_start, snd_finish, snd_fail;   // sound_t，0 = 不响
+    // 注意：上一版结构体末尾（snd_fail 之后）有 1 字节对齐填充，旧数据存进 NVS 时这个字节是 0，
+    // 读出来就落在下面这个字段上。所以它取“0 = 默认”的含义：0 显示预览图，1 隐藏。
+    bool cover_off;          // 画面左上角不显示模型预览图
 } settings_t;
 
 /** 从 NVS 读取设置（在 nvs_flash_init 之后、其他模块之前调用） */
