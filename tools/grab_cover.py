@@ -121,12 +121,24 @@ def scan(buf, want):
         if buf[i:i + 4] != b"PK\x03\x04":
             raise SystemExit("3mf 开头不是 ZIP 本地文件头，脚本没法顺着读")
         method, comp = struct.unpack("<H", buf[i + 8:i + 10])[0], struct.unpack("<I", buf[i + 18:i + 22])[0]
+        flags = struct.unpack("<H", buf[i + 6:i + 8])[0]
         nl, xl = struct.unpack("<HH", buf[i + 26:i + 30])
         name = buf[i + 30:i + 30 + nl].decode("utf-8", "replace")
         data = i + 30 + nl + xl
+        nxt = None
+        if flags & 8 and comp == 0:   # 大小在数据描述符里：找 PK 07 08 且压缩大小等于距离的那个
+            k = data
+            while True:
+                k = buf.find(b"PK\x07\x08", k)
+                if k < 0 or k + 16 > len(buf):
+                    return None
+                if struct.unpack("<I", buf[k + 8:k + 12])[0] == k - data:
+                    break
+                k += 1
+            comp, nxt = k - data, k + 16
         if name == want:
             return (method, buf[data:data + comp]) if data + comp <= len(buf) else None
-        i = data + comp
+        i = nxt if nxt else data + comp
     return None
 
 

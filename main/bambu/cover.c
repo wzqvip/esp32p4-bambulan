@@ -329,7 +329,7 @@ static bool zip_find(const uint8_t *cd, size_t cd_len, const char *name, zip_ent
 
 // 从文件开头顺着本地文件头往后找 name（拓竹切片软件把 plate_N.png 放在 3mf 最前面，
 // 不用把动辄十几 MB 的 3mf 整个读完）。找到且数据已完整在 buf 里返回 1；
-// 还没读到返回 0；遇到没法跳过的条目（大小写在数据描述符里）返回 -1
+// 还没读到返回 0；格式对不上（顺着找不下去）返回 -1
 typedef struct {
     const char *name;
     uint64_t data_off, comp, uncomp;
@@ -352,8 +352,24 @@ static int zip_scan_local(const uint8_t *buf, size_t len, zip_scan_t *z)
             if (id == 0x0001 && sz >= 16) uncomp = rd64(x + 4), comp = rd64(x + 12);
             x += 4 + sz;
         }
-        if ((flags & 0x08) && comp == 0) return -1;
         uint64_t data = i + 30 + n + m;
+        if ((flags & 0x08) && comp == 0) {
+            // 大小写在数据后面的数据描述符里（拓竹新版切片软件的 3mf 每一项都这样）：
+            // 往后找签名 50 4B 07 08，且其中的压缩大小正好等于到这里的距离，才算是这一项的描述符
+            uint64_t k = data;
+            for (; k + 16 <= len; k++) {
+                if (buf[k] == 'P' && rd32(buf + k) == 0x08074b50 && rd32(buf + k + 8) == k - data) break;
+            }
+            if (k + 16 > len) return 0;   // 还没读到
+            comp = k - data;
+            uncomp = rd32(buf + k + 12);
+            if (n == nlen && memcmp(h + 30, z->name, n) == 0) {
+                z->data_off = data, z->comp = comp, z->uncomp = uncomp, z->method = rd16(h + 8);
+                return 1;
+            }
+            i = k + 16;
+            continue;
+        }
         if (n == nlen && memcmp(h + 30, z->name, n) == 0) {
             if (data + comp > len) return 0;
             z->data_off = data, z->comp = comp, z->uncomp = uncomp, z->method = rd16(h + 8);
@@ -579,7 +595,7 @@ static bool fetch_cover(cover_t *c, const bbl_status_t *st)
         data_off = scan.data_off;
         z = (zip_entry_t){.method = scan.method, .comp = scan.comp, .uncomp = scan.uncomp};
     } else {
-        // 顺着找不到（例如条目用了数据描述符）：只能整个读完，再从末尾的中央目录找
+        // 顺着找不到（格式不认识）：只能整个读完，再从末尾的中央目录找
         if (got != size) {
             ftp_close(&f);
             free(file);
