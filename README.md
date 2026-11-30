@@ -31,8 +31,8 @@
 |---|---|---|
 | ![](docs/screenshots/settings_wifi.png) | ![](docs/screenshots/settings_printer.png) | ![](docs/screenshots/settings_edit.png) |
 
-> 截图是在电脑上用同一份界面代码渲染的（`test/sim`），和板子上的画面一致；摄像头画面、预览图、
-> 打印机 IP / 序列号 / 访问码都是模拟器里的假数据。
+> 截图是在电脑上用同一份界面代码渲染的（`test/sim`），和板子上的画面一致。一号机的摄像头画面是从真实打印机
+> 抓的一帧（`tools/grab_camera.py`）；预览图、打印状态和打印机 IP / 序列号 / 访问码是模拟器里的假数据。
 
 ## 功能
 
@@ -191,6 +191,9 @@ make -C test/host IDF_PATH=~/esp/esp-idf
 cmake -S test/sim -B build-sim -DLVGL_DIR=/path/to/lvgl -DCJSON_DIR=$IDF_PATH/components/json/cJSON
 cmake --build build-sim && (cd build-sim && ./sim)
 ```
+
+想用真实摄像头画面：先在屏幕设置里关掉摄像头（打印机同时只给一路视频），再运行
+`python tools/grab_camera.py 1 build-sim`，它从本地 `sdkconfig` 读 IP 和访问码，抓一帧存成模拟器读的 `camera.rgb565`。
 
 模拟器把每个画面写成 `*.ppm`，转成 PNG 后放进 `docs/screenshots/`。同时会检查每个页面静止 2 秒内的重画次数（应为 0）。
 Windows 上用 MinGW gcc 编译时缺 `setenv` / `localtime_r`，可以用 `-include` 一个小头文件补上

@@ -102,8 +102,21 @@ const char *camera_state_text(camera_state_t st)
     return st == CAMERA_REJECTED ? "打印机拒绝了视频连接\n（被 Bambu Studio 占用，或访问码错误）" : "";
 }
 bool camera_has_frame(int idx) { return idx == 0; }
+// 有 camera.rgb565（tools/grab_camera.py 从打印机抓的真实画面，480x270 RGB565 小端）就用它，否则画一张渐变图
+static bool load_camera_file(void)
+{
+    FILE *f = fopen("camera.rgb565", "rb");
+    if (!f) return false;
+    size_t n = fread(s_frame, 1, sizeof(s_frame), f);
+    fclose(f);
+    if (n != sizeof(s_frame)) return false;
+    printf("camera: using camera.rgb565\n");
+    return true;
+}
+
 static void fake_camera_frame(void)
 {
+    if (!load_camera_file())
     for (int y = 0; y < CAMERA_VIEW_H; y++)
         for (int x = 0; x < CAMERA_VIEW_W; x++) {
             int r = 40 + x * 60 / CAMERA_VIEW_W, g = 50 + y * 70 / CAMERA_VIEW_H, b = 70;
